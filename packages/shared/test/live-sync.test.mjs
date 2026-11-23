@@ -35,7 +35,7 @@ test('snapshot records the server version belonging to the full presentation row
   const client = fakeClient([ok(row()), ok({ updated_at: 'v2' }), ok({ updated_at: 'v3', data: presentation })]);
   const snapshot = await getSessionSyncSnapshot('s', 'p', 'v1', client);
   assert.equal(snapshot.presentationVersion, 'v3'); assert.equal(snapshot.presentation.title, 'latest');
-  assert.deepEqual(client.queries.map(q => q.columns), ['id,presentation_id,join_code,status,current_slide_index,activity_status,created_at', 'updated_at', 'updated_at,data']);
+  assert.deepEqual(client.queries.map(q => q.columns), ['id,presentation_id,join_code,status,current_slide_index,activity_status,activity_deadline,created_at', 'updated_at', 'updated_at,data']);
 });
 
 test('unchanged presentation version is not downloaded again', async () => {

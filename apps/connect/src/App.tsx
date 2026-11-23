@@ -23,29 +23,37 @@ import {
   hasSupabaseConfig,
   createSignedPresentationUrl,
   createSnapshotScheduler,
+  estimateServerTime,
   resumeStudentSession,
+  getServerClock,
   getStudentResponse,
   getSessionSyncSnapshot,
   getMyGroupAssignment,
+  getJoinOptions,
+  gradeMyQuizResponse,
   joinClassSession,
+  setMySessionAvatar,
   subscribeToPresentation,
   subscribeToStudentSession,
   submitResponse,
   supabase,
   uploadStudentPhoto,
   type ClassSession,
+  type JoinOptions,
   type PlexiaSlide,
   type Presentation,
+  type ServerClockSample,
   type SessionBundle,
   type SlideType,
 } from "@plexia/shared";
 import SharedResultsView from "./components/SharedResultsView";
+import { AVATARS, generateNickname, SlideBackground, wordAllowed } from "./components/StudentFeatures";
 
 
 const RESUME_KEY = "plexia.connect.resume.v1";
 interface ResumeEntry { sessionId: string; userId: string; joinCode: string }
 interface StudentDraft {
-  answer: string; selected: string[]; ideas: string[]; ideaDraft: string;
+  answer: string; selected: number[]; ideas: string[]; ideaDraft: string;
   photo: File | null; uploadedPhoto: { file: File; path: string } | null; dirty: boolean;
 }
 function readResumeEntry(): ResumeEntry | null {
@@ -90,6 +98,9 @@ function errorMessage(error: unknown): string {
   const record = error && typeof error === "object" ? error as { message?: unknown; code?: unknown } : null;
   const message = typeof record?.message === "string" ? record.message : "";
   const code = typeof record?.code === "string" ? record.code : "";
+  if (/graded quiz response cannot be changed/i.test(message)) return "Diese Quizantwort wurde bereits bewertet und kann nicht mehr geändert werden.";
+  if (/reviewed response cannot be changed/i.test(message)) return "Diese Antwort wurde bereits bewertet und kann nicht mehr geändert werden.";
+  if (/deadline has passed|response is not editable now/i.test(message)) return "Die Abgabefrist ist abgelaufen oder die Aufgabe ist nicht mehr freigegeben.";
   if (code === "anonymous_provider_disabled" || /anonymous.*(?:disabled|not enabled)|(?:disabled|not enabled).*anonymous/i.test(message)) {
     return "Die anonyme Schüleranmeldung ist noch nicht freigeschaltet. Bitte wende dich an deine Lehrkraft.";
   }
@@ -112,7 +123,7 @@ function contentText(value: unknown): string {
 function stripStudentPrivateFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripStudentPrivateFields);
   if (!value || typeof value !== "object") return value;
-  const privateFields = new Set(["correctIndex", "correct_index", "answerKey", "answer_key", "explanation"]);
+  const privateFields = new Set(["correctIndex", "correct_index", "correctIndices", "correct_indices", "answerKey", "answer_key", "explanation"]);
   return Object.fromEntries(Object.entries(value as Record<string, unknown>)
     .filter(([key]) => !privateFields.has(key))
     .map(([key, child]) => [key, stripStudentPrivateFields(child)]));
@@ -135,10 +146,66 @@ function sessionIsUnavailable(session: ClassSession): boolean {
   return session.status !== "live" || session.activityStatus !== "running";
 }
 
+function useServerDeadlineClock(session: ClassSession, deadline: number | null, syncHealthy: boolean) {
+  const key = `${session.id}|${session.status}|${session.activityStatus}|${deadline}|${syncHealthy}`;
+  const [clock, setClock] = useState<{ key: string; sample: ServerClockSample } | null>(null);
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    setClock(null);
+    if (deadline === null || !syncHealthy || session.status !== "live" || session.activityStatus !== "running") return;
+    let active = true;
+    let revision = 0;
+    const refresh = (clear = false) => {
+      const requested = ++revision;
+      if (clear) setClock(null);
+      void getServerClock().then((sample) => {
+        if (active && requested === revision) setClock({ key, sample });
+      }).catch(() => {
+        if (active && requested === revision) setClock(null);
+      });
+    };
+    const resume = () => {
+      if (!navigator.onLine || document.visibilityState !== "visible") {
+        revision += 1;
+        setClock(null);
+      } else refresh(true);
+    };
+    if (navigator.onLine && document.visibilityState === "visible") refresh();
+    const tickTimer = window.setInterval(() => setTick((value) => value + 1), 1000);
+    const refreshTimer = window.setInterval(() => {
+      if (navigator.onLine && document.visibilityState === "visible") refresh();
+    }, 15_000);
+    window.addEventListener("online", resume);
+    window.addEventListener("offline", resume);
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      active = false;
+      revision += 1;
+      window.clearInterval(tickTimer);
+      window.clearInterval(refreshTimer);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("offline", resume);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [key, deadline, syncHealthy, session.status, session.activityStatus]);
+
+  // A sample from a previous slide/deadline/status is never used, even during
+  // the render before the effect for the new session state runs.
+  const getNow = () => clock?.key === key ? estimateServerTime(clock.sample) : null;
+  return { now: getNow(), getNow };
+}
+
 function App() {
   const queryCode = useMemo(() => new URLSearchParams(window.location.search).get("code") ?? "", []);
   const [joinCode, setJoinCode] = useState(queryCode.toUpperCase().slice(0, 12));
   const [nickname, setNickname] = useState("");
+  const [avatar, setAvatar] = useState("");
+  const [joinOptions, setJoinOptions] = useState<{ code: string; options: JoinOptions } | null>(null);
+  const optionsRequest = useRef<Promise<void> | null>(null);
+  const joiningRef = useRef(false);
   const [bundle, setBundle] = useState<SessionBundle | null>(null);
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState("");
@@ -156,6 +223,29 @@ function App() {
   const [sentNotice, setSentNotice] = useState("");
   const [demoChoice, setDemoChoice] = useState("");
   const [demoAnswered, setDemoAnswered] = useState(false);
+
+  useEffect(() => {
+    const code = joinCode.trim().toUpperCase();
+    let active = true;
+    setJoinOptions(null);
+    setAvatar("");
+    // The secured RPC shares a rate limit with joining. Never query partial codes.
+    if (!hasSupabaseConfig || !/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/.test(code) || bundle) return () => { active = false; };
+    const timer = window.setTimeout(() => {
+      if (joiningRef.current) return;
+      const previous = optionsRequest.current;
+      const request = (previous ? previous.then(() => getJoinOptions(code)) : getJoinOptions(code)).then((options) => {
+        if (active) setJoinOptions({ code, options });
+      }).catch(() => {
+        // Old servers or a wrong code: ordinary joining remains available.
+        if (active) setJoinOptions(null);
+      }).finally(() => {
+        if (optionsRequest.current === request) optionsRequest.current = null;
+      });
+      optionsRequest.current = request;
+    }, 450);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [joinCode, Boolean(bundle)]);
 
   useEffect(() => {
     if (!resumeEntry || !hasSupabaseConfig) return;
@@ -273,16 +363,24 @@ function App() {
       setJoinError("Wähle einen Nickname, damit deine Lehrkraft deine Antwort zuordnen kann.");
       return;
     }
+    joiningRef.current = true;
     setJoining(true);
     try {
+      if (optionsRequest.current) await optionsRequest.current;
       const joined = await joinClassSession(cleanCode, cleanNickname.slice(0, MAX_NICKNAME_LENGTH));
       const auth = await supabase?.auth.getSession();
       if (auth?.data.session?.user.is_anonymous) storeResumeEntry({ sessionId: joined.session.id, userId: auth.data.session.user.id, joinCode: cleanCode });
       setNickname(cleanNickname.slice(0, MAX_NICKNAME_LENGTH));
       setBundle({ ...joined, presentation: sanitizeStudentPresentation(joined.presentation) });
+      const participation = (joined.presentation as Presentation & { participation?: { avatarsEnabled?: boolean } }).participation;
+      if (avatar && joinOptions?.code === cleanCode && joinOptions.options.avatarsEnabled && participation?.avatarsEnabled === true) {
+        try { await setMySessionAvatar(joined.session.id, avatar); }
+        catch { setSessionError("Du bist beigetreten, aber dein Avatar konnte nicht gespeichert werden. Du kannst trotzdem mitmachen."); }
+      }
     } catch (error) {
       setJoinError(errorMessage(error));
     } finally {
+      joiningRef.current = false;
       setJoining(false);
     }
   };
@@ -386,6 +484,12 @@ function App() {
               disabled={!hasSupabaseConfig || joining}
             />
             <span className="field-help" id="nickname-help">Bitte keine persönlichen Daten eingeben.</span>
+            {joinOptions?.code === joinCode.trim().toUpperCase() && joinOptions.options.nicknameGeneratorEnabled && <button className="button button-secondary nickname-generator" type="button" disabled={joining} onClick={() => setNickname(generateNickname())}>Nickname vorschlagen</button>}
+            {joinOptions?.code === joinCode.trim().toUpperCase() && joinOptions.options.avatarsEnabled && <fieldset className="avatar-picker" disabled={joining}>
+              <legend className="field-label">Dein Avatar <span className="optional-label">optional</span></legend>
+              <div className="avatar-options">{AVATARS.map((item) => <label className={`avatar-option${avatar === item.value ? " selected" : ""}`} key={item.value}><input type="radio" name="avatar" value={item.value} checked={avatar === item.value} onChange={() => setAvatar(item.value)} /><span aria-hidden="true">{item.emoji}</span><span className="avatar-label">{item.label}</span></label>)}</div>
+              {avatar && <button className="button button-secondary" type="button" onClick={() => setAvatar("")}>Ohne Avatar teilnehmen</button>}
+            </fieldset>}
             {joinError && <p className="form-error" role="alert">{joinError}</p>}
             {hasSupabaseConfig && (
               <button className="button button-primary join-button" type="submit" disabled={joining}>
@@ -521,6 +625,7 @@ function SessionView({
           key={`${session.id}-${slide.id}`}
           slide={slide}
           session={session}
+          presentation={presentation}
           nickname={nickname}
           sentNotice={sentNotice}
           onNotice={onNotice}
@@ -558,6 +663,7 @@ function PausedNotice({ status, activityStatus, onLeave }: { status: { label: st
 function SlideView({
   slide,
   session,
+  presentation,
   nickname,
   sentNotice,
   onNotice,
@@ -572,6 +678,7 @@ function SlideView({
 }: {
   slide: PlexiaSlide;
   session: ClassSession;
+  presentation: Presentation;
   nickname: string;
   sentNotice: string;
   onNotice: (message: string) => void;
@@ -586,7 +693,7 @@ function SlideView({
 }) {
   const savedDraft = drafts.current[slide.id];
   const [answer, setAnswer] = useState(savedDraft?.answer ?? "");
-  const [selected, setSelected] = useState<string[]>(savedDraft?.selected ?? []);
+  const [selected, setSelected] = useState<number[]>(savedDraft?.selected ?? []);
   const [ideas, setIdeas] = useState<string[]>(savedDraft?.ideas ?? []);
   const [ideaDraft, setIdeaDraft] = useState(savedDraft?.ideaDraft ?? "");
   const [photo, setPhoto] = useState<File | null>(savedDraft?.photo ?? null);
@@ -600,24 +707,46 @@ function SlideView({
   const [groupNumber, setGroupNumber] = useState<number | null>(null);
   const [groupError, setGroupError] = useState("");
   const [photoError, setPhotoError] = useState("");
+  const [ideaError, setIdeaError] = useState("");
+  const [quizFeedback, setQuizFeedback] = useState<"idle" | "loading" | "correct" | "incorrect" | "error">("idle");
+  const gradeRevision = useRef(0);
   const supportsIdeas = slide.type === "mindmap" || slide.type === "brainstorm" || slide.type === "wordcloud";
   const isChoice = slide.type === "multiple_choice" || slide.type === "poll";
+  const options = Array.isArray(slide.content.options) ? slide.content.options.filter((item): item is string => typeof item === "string") : [];
   const isOpenResponse = slide.type === "free_text" || slide.type === "worksheet" || slide.type === "photo_task" || slide.type === "group_work";
   const canRespond = isChoice || isOpenResponse || supportsIdeas;
-  const unavailable = sessionIsUnavailable(session) || !syncHealthy || reviewed;
+  const deadlineValue = (session as ClassSession & { activityDeadline?: string | null }).activityDeadline;
+  const parsedDeadline = slide.type === "multiple_choice" && typeof deadlineValue === "string" ? Date.parse(deadlineValue) : NaN;
+  const deadline = Number.isFinite(parsedDeadline) ? parsedDeadline : null;
+  const serverClock = useServerDeadlineClock(session, deadline, syncHealthy);
+  const timeExpired = deadline !== null && serverClock.now !== null && serverClock.now >= deadline;
+  const remainingSeconds = deadline === null || serverClock.now === null ? null : Math.ceil(Math.max(0, deadline - serverClock.now) / 1000);
+  const quizSubmitted = slide.type === "multiple_choice" && hasExistingResponse;
+  const unavailable = sessionIsUnavailable(session) || !syncHealthy || reviewed || timeExpired || quizSubmitted;
+
+  const loadQuizFeedback = () => {
+    if (slide.type !== "multiple_choice") return;
+    const revision = ++gradeRevision.current;
+    setQuizFeedback("loading");
+    void gradeMyQuizResponse(session.id, slide.id).then(({ isCorrect }) => {
+      if (mounted.current && gradeRevision.current === revision) setQuizFeedback(isCorrect ? "correct" : "incorrect");
+    }).catch(() => {
+      if (mounted.current && gradeRevision.current === revision) setQuizFeedback("error");
+    });
+  };
 
   useEffect(() => {
     drafts.current[slide.id] = { answer, selected, ideas, ideaDraft, photo, uploadedPhoto, dirty: dirty.current };
   }, [drafts, slide.id, answer, selected, ideas, ideaDraft, photo, uploadedPhoto]);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; gradeRevision.current += 1; }; }, []);
   useEffect(() => {
     if (completedWrites === previousCompletedWrites.current) return;
     previousCompletedWrites.current = completedWrites;
     dirty.current = false;
     setHasExistingResponse(true);
     setPhoto(null); setUploadedPhoto(null);
-    onNotice("Deine Antwort ist angekommen. Du kannst sie auf dieser Folie noch korrigieren.");
-  }, [completedWrites, onNotice]);
+    onNotice(slide.type === "multiple_choice" ? "Deine Quizantwort wurde endgültig abgegeben." : "Deine Antwort ist angekommen. Du kannst sie auf dieser Folie noch korrigieren.");
+  }, [completedWrites, onNotice, slide.type]);
   useEffect(() => {
     let active = true;
     let groupTimer: number | undefined;
@@ -643,13 +772,21 @@ function SlideView({
       if (!active || !response) return;
       setHasExistingResponse(true);
       setReviewed(Boolean(response.reviewed));
-      if (dirty.current) return;
+      if (dirty.current && slide.type !== "multiple_choice") return;
+      if (slide.type === "multiple_choice") dirty.current = false;
       if (supportsIdeas) {
         const savedIdeas = response.answerJson.ideas;
         setIdeas(Array.isArray(savedIdeas) ? savedIdeas.filter((idea): idea is string => typeof idea === "string") : response.answerText.split("\n").filter(Boolean));
       } else if (isChoice) {
+        const savedIndices = response.answerJson.choiceIndices;
         const savedChoices = response.answerJson.choices;
-        setSelected(Array.isArray(savedChoices) ? savedChoices.filter((choice): choice is string => typeof choice === "string") : response.answerText.split(", ").filter(Boolean));
+        if (Array.isArray(savedIndices)) {
+          setSelected(savedIndices.filter((item): item is number => Number.isInteger(item) && item >= 0 && item < options.length));
+        } else {
+          const choices = Array.isArray(savedChoices) ? savedChoices.filter((choice): choice is string => typeof choice === "string") : response.answerText.split(", ").filter(Boolean);
+          setSelected(choices.map((choice) => options.indexOf(choice)).filter((index) => index >= 0));
+        }
+        if (slide.type === "multiple_choice") loadQuizFeedback();
       } else {
         setAnswer(response.answerText);
       }
@@ -669,13 +806,21 @@ function SlideView({
   const addIdea = () => {
     const next = ideaDraft.trim().slice(0, 180);
     if (!next || ideas.length >= 10) return;
+    if (!wordAllowed(next, slide, presentation)) {
+      setIdeaError("Dieser Begriff ist für die Wortwolke nicht zugelassen. Bitte wähle einen anderen Begriff.");
+      return;
+    }
+    setIdeaError("");
     dirty.current = true;
     setIdeas((current) => [...current, next]);
     setIdeaDraft("");
   };
 
-  const toggleOption = (option: string, multiple: boolean) => {
+  const toggleOption = (option: number, multiple: boolean) => {
     dirty.current = true;
+    gradeRevision.current += 1;
+    setQuizFeedback("idle");
+    onNotice("");
     setSelected((current) => multiple
       ? current.includes(option) ? current.filter((item) => item !== option) : [...current, option]
       : current.includes(option) ? [] : [option]);
@@ -699,8 +844,17 @@ function SlideView({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canRespond || unavailable || submitting) return;
-    const answerText = supportsIdeas ? ideas.join("\n") : isChoice ? selected.join(", ") : answer.trim();
+    if (!canRespond || sessionIsUnavailable(session) || !syncHealthy || reviewed || quizSubmitted || submitting) return;
+    const submitTime = serverClock.getNow();
+    if (deadline !== null && submitTime !== null && submitTime >= deadline) {
+      onError("Die Zeit für diese Quizfrage ist abgelaufen. Eine Abgabe ist nicht mehr möglich.");
+      return;
+    }
+    if (slide.type === "wordcloud" && ideas.some((idea) => !wordAllowed(idea, slide, presentation))) {
+      setIdeaError("Mindestens ein Begriff ist für die Wortwolke nicht zugelassen. Bitte entferne ihn vor dem Senden.");
+      return;
+    }
+    const answerText = supportsIdeas ? ideas.join("\n") : isChoice ? selected.map((index) => options[index]).filter((option): option is string => typeof option === "string").join(", ") : answer.trim();
     if (!answerText && !photo) {
       onError("Gib zuerst eine Antwort ein oder füge ein Foto hinzu.");
       return;
@@ -725,7 +879,7 @@ function SlideView({
         slideId: slide.id,
         nickname,
         answerText,
-        answerJson: supportsIdeas ? { ideas } : isChoice ? { choices: selected } : {},
+        answerJson: supportsIdeas ? { ideas } : isChoice ? { choices: selected.map((index) => options[index]), ...(slide.type === "multiple_choice" ? { choiceIndices: selected } : {}) } : {},
         ...(mediaPath ? { mediaPath } : {}),
       });
       success = true;
@@ -734,21 +888,45 @@ function SlideView({
       if (draft) { draft.dirty = false; draft.photo = null; draft.uploadedPhoto = null; }
       if (mounted.current) {
         setHasExistingResponse(true);
-        onNotice("Deine Antwort ist angekommen. Du kannst sie auf dieser Folie noch korrigieren.");
+        onNotice(slide.type === "multiple_choice" ? "Deine Quizantwort wurde endgültig abgegeben." : "Deine Antwort ist angekommen. Du kannst sie auf dieser Folie noch korrigieren.");
         setPhoto(null);
         setUploadedPhoto(null);
+        if (slide.type === "multiple_choice") loadQuizFeedback();
       }
       const input = document.getElementById(`photo-${slide.id}`) as HTMLInputElement | null;
       if (input) input.value = "";
     } catch (error) {
       onRefresh();
-      onError(`Antwort zu „${slide.title}“: ${errorMessage(error)} Deine Eingaben bleiben als Entwurf erhalten.`);
+      // A timeout or race can occur after the server stored and graded an answer.
+      // Re-read our own response before offering a retry of an immutable quiz.
+      let recovered = false;
+      if (slide.type === "multiple_choice") {
+        try {
+          const response = await getStudentResponse(session.id, slide.id);
+          if (response) {
+            recovered = true;
+            success = true;
+            dirty.current = false;
+            if (drafts.current[slide.id]) drafts.current[slide.id].dirty = false;
+            if (mounted.current) {
+              const indices = response.answerJson.choiceIndices;
+              const choices = response.answerJson.choices;
+              if (Array.isArray(indices)) setSelected(indices.filter((item): item is number => Number.isInteger(item) && item >= 0 && item < options.length));
+              else if (Array.isArray(choices)) setSelected(choices.filter((item): item is string => typeof item === "string").map((item) => options.indexOf(item)).filter((index) => index >= 0));
+              setHasExistingResponse(true);
+              onError("");
+              onNotice("Deine Quizantwort wurde endgültig abgegeben.");
+              loadQuizFeedback();
+            }
+          }
+        } catch { /* Preserve the original error and the student's draft. */ }
+      }
+      if (!recovered) onError(`Antwort zu „${slide.title}“: ${errorMessage(error)} Deine Eingaben bleiben als Entwurf erhalten.`);
     } finally {
       endSubmit(slide.id, success);
     }
   };
 
-  const options = Array.isArray(slide.content.options) ? slide.content.options.filter((item): item is string => typeof item === "string") : [];
   const prompt = contentText(slide.content.question) || contentText(slide.content.prompt) || contentText(slide.content.instructions) || contentText(slide.content.body);
   const multiple = slide.content.allowMultiple === true;
   const typeLabel: Record<SlideType, string> = {
@@ -757,10 +935,13 @@ function SlideView({
   };
 
   return (
-    <section key={slide.id} className="slide-card slide-transition" aria-labelledby="slide-title">
+    <section key={slide.id} className="slide-card slide-transition" aria-labelledby="slide-title" style={{ position: "relative", isolation: "isolate" }}>
+      <SlideBackground path={(presentation as Presentation & { backgroundImage?: unknown }).backgroundImage} />
       <div className="slide-card-top"><span className="slide-type"><span className="slide-type-icon">{iconForSlide(slide.type)}</span>{typeLabel[slide.type]}</span><span className="slide-number">FOLIE {session.currentSlideIndex + 1}</span></div>
       <h2 id="slide-title">{slide.title || typeLabel[slide.type]}</h2>
       {prompt && <p className="slide-prompt">{prompt}</p>}
+      {remainingSeconds !== null && <p className={`quiz-countdown${timeExpired ? " expired" : ""}`}><span aria-live="off">{timeExpired ? "" : `Verbleibende Zeit ca.: ${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, "0")}`}</span>{timeExpired && <span role="status">Die Zeit ist abgelaufen. Eine Abgabe ist nicht mehr möglich.</span>}</p>}
+      {deadline !== null && serverClock.now === null && !sessionIsUnavailable(session) && <p className="field-help" role="status">Die verbleibende Zeit ist gerade nicht verfügbar. Deine Abgabe wird vom Server auf die Frist geprüft.</p>}
       <SlideElements slide={slide} />
       <InteractionContent
         slide={slide}
@@ -776,7 +957,8 @@ function SlideView({
         toggleOption={toggleOption}
         ideas={ideas}
         ideaDraft={ideaDraft}
-        setIdeaDraft={(value) => { dirty.current = true; setIdeaDraft(value); }}
+        setIdeaDraft={(value) => { dirty.current = true; setIdeaError(""); setIdeaDraft(value); }}
+        ideaError={ideaError}
         addIdea={addIdea}
         removeIdea={(value) => { dirty.current = true; setIdeas((current) => current.filter((_, index) => index !== value)); }}
         photo={photo}
@@ -789,12 +971,16 @@ function SlideView({
         reviewed={reviewed}
         onRecheckReview={() => void recheckReview()}
         unavailable={unavailable}
+        timeExpired={timeExpired}
+        quizSubmitted={quizSubmitted}
+        quizFeedback={quizFeedback}
+        onRetryGrade={loadQuizFeedback}
         sentNotice={sentNotice}
         groupNumber={groupNumber}
         groupError={groupError}
         onSubmit={submit}
       />
-      {slide.type === "results" && <SharedResultsView value={slide.content.sharedResults} />}
+      {slide.type === "results" && <SharedResultsView value={slide.content.sharedResults} sessionId={session.id} enabled={!sessionIsUnavailable(session)} showAvatars={(presentation as Presentation & { participation?: { avatarsEnabled?: boolean } }).participation?.avatarsEnabled === true} />}
       <SlideNavigation />
     </section>
   );
@@ -902,11 +1088,12 @@ function InteractionContent(props: {
   canRespond: boolean;
   answer: string;
   setAnswer: (value: string) => void;
-  selected: string[];
-  toggleOption: (option: string, multiple: boolean) => void;
+  selected: number[];
+  toggleOption: (option: number, multiple: boolean) => void;
   ideas: string[];
   ideaDraft: string;
   setIdeaDraft: (value: string) => void;
+  ideaError: string;
   addIdea: () => void;
   removeIdea: (index: number) => void;
   photo: File | null;
@@ -919,12 +1106,16 @@ function InteractionContent(props: {
   reviewed: boolean;
   onRecheckReview: () => void;
   unavailable: boolean;
+  timeExpired: boolean;
+  quizSubmitted: boolean;
+  quizFeedback: "idle" | "loading" | "correct" | "incorrect" | "error";
+  onRetryGrade: () => void;
   sentNotice: string;
   groupNumber: number | null;
   groupError: string;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
-  const { slide, options, multiple, isChoice, isOpenResponse, supportsIdeas, canRespond, answer, setAnswer, selected, toggleOption, ideas, ideaDraft, setIdeaDraft, addIdea, removeIdea, photo, setPhoto, photoError, setPhotoError, submitting, responseLoading, hasExistingResponse, reviewed, onRecheckReview, unavailable, sentNotice, groupNumber, groupError, onSubmit } = props;
+  const { slide, options, multiple, isChoice, isOpenResponse, supportsIdeas, canRespond, answer, setAnswer, selected, toggleOption, ideas, ideaDraft, setIdeaDraft, ideaError, addIdea, removeIdea, photo, setPhoto, photoError, setPhotoError, submitting, responseLoading, hasExistingResponse, reviewed, onRecheckReview, unavailable, timeExpired, quizSubmitted, quizFeedback, onRetryGrade, sentNotice, groupNumber, groupError, onSubmit } = props;
   if (!canRespond) {
     if (slide.type === "results") return null;
     if (slide.type === "video") return <div className="slide-guidance"><Video size={18} aria-hidden="true" /> Schau dir das Video gemeinsam mit deiner Klasse an.</div>;
@@ -937,10 +1128,10 @@ function InteractionContent(props: {
           <legend>{multiple ? "Wähle eine oder mehrere Antworten:" : "Wähle eine Antwort:"}</legend>
           <div className={`choice-list ${slide.type === "multiple_choice" ? "kahoot-choice-list" : ""}`}>
             {options.map((option, index) => (
-              <label className={`choice-option kahoot-choice-option${selected.includes(option) ? " selected" : ""}`} key={`${option}-${index}`}>
-                <input type={multiple ? "checkbox" : "radio"} name={`slide-answer-${slide.id}`} checked={selected.includes(option)} onChange={() => toggleOption(option, multiple)} />
+              <label className={`choice-option kahoot-choice-option${selected.includes(index) ? " selected" : ""}`} key={`${option}-${index}`}>
+                <input type={multiple ? "checkbox" : "radio"} name={`slide-answer-${slide.id}`} checked={selected.includes(index)} onChange={() => toggleOption(index, multiple)} />
                 <span className="choice-kahoot-glyph" aria-hidden="true">{String.fromCharCode(65 + index)}</span>
-                <span className={multiple ? "custom-check" : "custom-radio"} aria-hidden="true">{multiple && selected.includes(option) && <Check size={13} />}</span>
+                <span className={multiple ? "custom-check" : "custom-radio"} aria-hidden="true">{multiple && selected.includes(index) && <Check size={13} />}</span>
                 <span>{option}</span>
               </label>
             ))}
@@ -951,8 +1142,9 @@ function InteractionContent(props: {
       {supportsIdeas && (
         <div className={`ideas-box ideas-${slide.type}`}>
           <label className="field-label" htmlFor={`idea-${slide.id}`}>{slide.type === "wordcloud" ? "Dein Wort oder Begriff" : "Deine Idee"}</label>
-          <div className="idea-entry"><input className="text-input" id={`idea-${slide.id}`} value={ideaDraft} maxLength={180} placeholder="Schreib eine kurze Idee …" onChange={(event) => setIdeaDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addIdea(); } }} disabled={unavailable || submitting || responseLoading || ideas.length >= 10} /><button className="button button-add" type="button" onClick={addIdea} disabled={!ideaDraft.trim() || unavailable || submitting || responseLoading || ideas.length >= 10} aria-label="Idee hinzufügen"><span>Hinzufügen</span><ArrowRight size={16} aria-hidden="true" /></button></div>
+          <div className="idea-entry"><input className="text-input" id={`idea-${slide.id}`} value={ideaDraft} maxLength={180} placeholder="Schreib eine kurze Idee …" onChange={(event) => setIdeaDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addIdea(); } }} aria-invalid={Boolean(ideaError)} aria-describedby={ideaError ? `idea-error-${slide.id}` : undefined} disabled={unavailable || submitting || responseLoading || ideas.length >= 10} /><button className="button button-add" type="button" onClick={addIdea} disabled={!ideaDraft.trim() || unavailable || submitting || responseLoading || ideas.length >= 10} aria-label="Idee hinzufügen"><span>Hinzufügen</span><ArrowRight size={16} aria-hidden="true" /></button></div>
           <p className="field-help">Bis zu 10 Ideen, jeweils maximal 180 Zeichen.</p>
+          {ideaError && <p className="form-error" id={`idea-error-${slide.id}`} role="alert">{ideaError}</p>}
           {ideas.length > 0 && <ul className="idea-list">{ideas.map((idea, index) => <li key={`${idea}-${index}`}><span>{idea}</span><button type="button" onClick={() => removeIdea(index)} aria-label={`Idee entfernen: ${idea}`} disabled={unavailable || submitting || responseLoading}><X size={15} aria-hidden="true" /></button></li>)}</ul>}
         </div>
       )}
@@ -972,11 +1164,15 @@ function InteractionContent(props: {
         </div>
       )}
       {sentNotice && <div className="success-notice" role="status"><CheckCircle2 size={19} aria-hidden="true" /><span>{sentNotice}</span></div>}
-      {unavailable && <p className="field-help">{reviewed ? "Deine Antwort wurde bereits bewertet und kann nicht mehr geändert werden. Sprich mit deiner Lehrkraft, wenn du etwas korrigieren möchtest." : "Du kannst gerade nichts absenden. Warte auf den aktuellen Stundenstand oder bis die Stunde fortgesetzt wird."}</p>}
-      {reviewed && <button className="button button-secondary" type="button" onClick={onRecheckReview} disabled={responseLoading || submitting}>Freigabe prüfen</button>}
+      {slide.type === "multiple_choice" && quizFeedback !== "idle" && <div className={`quiz-feedback ${quizFeedback === "correct" ? "correct success-notice" : quizFeedback === "incorrect" ? "incorrect demo-feedback try-again" : ""}`} role="status">
+        {quizFeedback === "loading" ? "Deine Antwort wird ausgewertet …" : quizFeedback === "correct" ? "Richtig! Deine abgegebene Antwort ist korrekt." : quizFeedback === "incorrect" ? "Leider nicht richtig. Deine Antwort wurde trotzdem gespeichert." : "Deine Antwort wurde gespeichert, aber die Auswertung ist gerade nicht verfügbar."}
+        {quizFeedback === "error" && <button type="button" className="button button-secondary" onClick={onRetryGrade}>Auswertung erneut laden</button>}
+      </div>}
+      {unavailable && <p className="field-help">{quizSubmitted ? "Deine Quizantwort wurde abgegeben und kann nicht mehr geändert werden." : timeExpired ? "Die Abgabefrist ist abgelaufen; eine bereits gesendete Antwort bleibt gespeichert." : reviewed ? "Deine Antwort wurde bereits bewertet und kann nicht mehr geändert werden. Sprich mit deiner Lehrkraft, wenn du etwas korrigieren möchtest." : "Du kannst gerade nichts absenden. Warte auf den aktuellen Stundenstand oder bis die Stunde fortgesetzt wird."}</p>}
+      {reviewed && !quizSubmitted && <button className="button button-secondary" type="button" onClick={onRecheckReview} disabled={responseLoading || submitting}>Freigabe prüfen</button>}
       {responseLoading && <p className="field-help" role="status">Deine gespeicherte Antwort wird geladen …</p>}
       <button className="button button-primary submit-button" type="submit" disabled={unavailable || submitting || responseLoading || (isChoice && selected.length === 0 && !photo) || (supportsIdeas && ideas.length === 0 && !photo) || (isOpenResponse && !answer.trim() && !photo)}>
-        {submitting ? <><LoaderCircle size={18} className="spin" aria-hidden="true" /> Wird gesendet …</> : <>{reviewed ? "Bereits bewertet" : hasExistingResponse ? "Antwort korrigieren" : "Antwort senden"} <Send size={17} aria-hidden="true" /></>}
+        {submitting ? <><LoaderCircle size={18} className="spin" aria-hidden="true" /> Wird gesendet …</> : <>{quizSubmitted ? "Quizantwort abgegeben" : timeExpired ? "Zeit abgelaufen" : reviewed ? "Bereits bewertet" : hasExistingResponse ? "Antwort korrigieren" : "Antwort senden"} <Send size={17} aria-hidden="true" /></>}
       </button>
       <p className="response-privacy"><LockKeyhole size={13} aria-hidden="true" /> Deine Antwort wird mit deinem Nickname an die Lehrkraft übermittelt.</p>
     </form>

@@ -1,5 +1,5 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from "@supabase/supabase-js";
-import type { ClassSession, Presentation, SessionBundle, SessionGroupAssignment, StudentResponse } from "./model";
+import type { ClassSession, Presentation, SessionBundle, SessionGroupAssignment, StudentResponse, JoinOptions, RankingEntry } from "./model";
 
 const env = import.meta.env ?? {};
 const supabaseUrl = env.VITE_SUPABASE_URL as string | undefined;
@@ -30,6 +30,7 @@ function mapSession(row: Record<string, unknown>): ClassSession {
     status: row.status as ClassSession["status"],
     currentSlideIndex: Number(row.current_slide_index ?? 0),
     activityStatus: (row.activity_status ?? "idle") as ClassSession["activityStatus"],
+    activityDeadline: row.activity_deadline == null ? null : String(row.activity_deadline),
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
@@ -68,6 +69,39 @@ function withTimeout<T>(promise: PromiseLike<T>, message: string, milliseconds =
     Promise.resolve(promise).then((value) => { window.clearTimeout(timer); resolve(value); }, (error: unknown) => { window.clearTimeout(timer); reject(error); });
   });
 }
+
+export interface ServerClockSample {
+  offsetMs: number;
+  receivedWallMs: number;
+  receivedMonotonicMs: number;
+}
+
+/** Authenticated RPC returns one timestamptz scalar, not the device's clock. */
+export async function getServerClock(client: SupabaseClient = requireSupabase()): Promise<ServerClockSample> {
+  const { data, error } = await withTimeout(client.rpc("plexia_server_time"), "Die Serverzeit konnte nicht abgeglichen werden.", 5000);
+  if (error) throw error;
+  // Never interpret a timezone-less timestamp in the device's local timezone.
+  const parsed = typeof data === "string" && /(?:z|[+-]\d{2}:?\d{2})$/i.test(data) ? Date.parse(data) : NaN;
+  if (!Number.isFinite(parsed)) throw new Error("Die Serverzeit ist ungültig.");
+  const receivedWallMs = Date.now();
+  const receivedMonotonicMs = performance.now();
+  return { offsetMs: parsed - receivedWallMs, receivedWallMs, receivedMonotonicMs };
+}
+
+/**
+ * Lower bound: the RPC timestamp was sampled no later than receipt. Advancing
+ * it from receipt (not the network midpoint) cannot expire a deadline early
+ * because of network latency. A stale sample, suspend or clock adjustment
+ * fails open; only the server decides whether a response is accepted.
+ */
+export function estimateServerTime(sample: ServerClockSample, wallMs = Date.now(), monotonicMs = performance.now()): number | null {
+  const elapsed = monotonicMs - sample.receivedMonotonicMs;
+  if (!Number.isFinite(elapsed) || !Number.isFinite(wallMs) || elapsed < 0 || elapsed > 30_000
+    || Math.abs((wallMs - sample.receivedWallMs) - elapsed) > 1500) return null;
+  const estimate = sample.receivedWallMs + sample.offsetMs + elapsed;
+  return Number.isFinite(estimate) ? estimate : null;
+}
+
 // Coalesces invalidations and prevents a response started before an event/write
 // from being installed. Polls may request a trailing pass without invalidation.
 export function createSnapshotScheduler(run: (isCurrent: () => boolean) => Promise<void>) {
@@ -276,7 +310,7 @@ export async function createClassSession(presentation: Presentation): Promise<Cl
     status: "live",
     current_slide_index: 0,
     activity_status: "running",
-  }).select("id,presentation_id,join_code,status,current_slide_index,activity_status,created_at").single();
+  }).select("id,presentation_id,join_code,status,current_slide_index,activity_status,activity_deadline,created_at").single();
   if (error) throw error;
   return mapSession(data as Record<string, unknown>);
 }
@@ -294,7 +328,7 @@ export async function updateClassSession(sessionId: string, patch: Partial<Pick<
 
 export async function getClassSession(sessionId: string, client: SupabaseClient = requireSupabase()): Promise<ClassSession> {
   const { data, error } = await withTimeout(client.from("class_sessions")
-    .select("id,presentation_id,join_code,status,current_slide_index,activity_status,created_at")
+    .select("id,presentation_id,join_code,status,current_slide_index,activity_status,activity_deadline,created_at")
     .eq("id", sessionId).single(), "Der Sitzungsstatus konnte nicht geladen werden.");
   if (error) throw error;
   return mapSession(data as Record<string, unknown>);
@@ -388,7 +422,7 @@ export async function joinClassSession(joinCode: string, nickname: string): Prom
   if (data && typeof data === "object" && "error" in data && typeof data.error === "string") throw new Error(data.error);
   const bundle = data as { session_id?: string; session?: Record<string, unknown>; presentation?: Presentation };
   if (bundle?.session && bundle.presentation) {
-    return { session: mapSession(bundle.session), presentation: bundle.presentation };
+    return { session: await getClassSession(String(bundle.session.id)), presentation: bundle.presentation };
   }
   if (!bundle?.session_id) throw new Error("Der Zugangscode wurde nicht gefunden oder die Sitzung ist beendet.");
   return getSessionBundle(bundle.session_id);
@@ -606,4 +640,58 @@ export async function requestAiEvaluation(payload: {
   maxPoints: number;
 }): Promise<{ evaluation: import("./model").GroqEvaluation }> {
   return groqProxy("evaluate", payload as unknown as Record<string, unknown>);
+}
+
+/** Start/reuse an anonymous student identity before requesting pre-join options. */
+export async function getJoinOptions(joinCode: string, client: SupabaseClient = requireSupabase()): Promise<JoinOptions> {
+  const { data: current, error: sessionError } = await client.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!current.session?.user.is_anonymous) {
+    if (current.session) {
+      const { error } = await client.auth.signOut({ scope: "local" });
+      if (error) throw error;
+    }
+    const { error } = await client.auth.signInAnonymously({ options: { data: { account_type: "student" } } });
+    if (error) throw error;
+  }
+  const { data, error } = await client.rpc("get_join_options", { p_join_code: joinCode.trim().toUpperCase() });
+  if (error) throw error;
+  if (data && typeof data.error === "string") throw new Error(data.error);
+  if (typeof data?.avatars_enabled !== "boolean" || typeof data?.nickname_generator_enabled !== "boolean") throw new Error("Die Teilnahmeoptionen sind nicht verfügbar.");
+  return { avatarsEnabled: data.avatars_enabled, nicknameGeneratorEnabled: data.nickname_generator_enabled };
+}
+
+/** Avatar is an opaque identifier, not a URL or arbitrary personal data. */
+export async function setMySessionAvatar(sessionId: string, avatar: string | null, client: SupabaseClient = requireSupabase()): Promise<void> {
+  const { error } = await client.rpc("set_my_session_avatar", { p_session_id: sessionId, p_avatar: avatar });
+  if (error) throw error;
+}
+
+/** Read only the current anonymous participant's membership via existing RLS. */
+export async function getMySessionAvatar(sessionId: string, client: SupabaseClient = requireSupabase()): Promise<string | null> {
+  const { data: auth, error: authError } = await client.auth.getUser();
+  if (authError) throw authError;
+  if (!auth.user?.is_anonymous) throw new Error("Die anonyme Teilnahme ist nicht verfügbar.");
+  const { data, error } = await client.from("session_participants").select("avatar")
+    .eq("session_id", sessionId).eq("user_id", auth.user.id).maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("Die Teilnahme ist nicht verfügbar.");
+  return data.avatar == null ? null : String(data.avatar);
+}
+
+/** The server grades the already submitted immutable answer; no key is returned. */
+export async function gradeMyQuizResponse(sessionId: string, slideId: string, client: SupabaseClient = requireSupabase()): Promise<{ isCorrect: boolean }> {
+  const { data, error } = await client.rpc("grade_my_quiz_response", { p_session_id: sessionId, p_slide_id: slideId });
+  if (error) throw error;
+  if (typeof data?.is_correct !== "boolean") throw new Error("Die Quizbewertung ist nicht verfügbar.");
+  return { isCorrect: data.is_correct };
+}
+
+/** Ranking is server-authorized and contains pseudonym, avatar and score only. */
+export async function getSessionRanking(sessionId: string, client: SupabaseClient = requireSupabase()): Promise<RankingEntry[]> {
+  const { data, error } = await client.rpc("get_session_ranking", { p_session_id: sessionId });
+  if (error) throw error;
+  return (data ?? []).map((row: { nickname: string; avatar: string | null; correct_count: number }) => ({
+    nickname: row.nickname, avatar: row.avatar, correctCount: Number(row.correct_count),
+  }));
 }
