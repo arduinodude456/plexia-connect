@@ -710,6 +710,12 @@ function SlideView({
   const [ideaError, setIdeaError] = useState("");
   const [quizFeedback, setQuizFeedback] = useState<"idle" | "loading" | "correct" | "incorrect" | "error">("idle");
   const gradeRevision = useRef(0);
+  // Kurzes haptisches Feedback auf Handys (wird von Browsern ohne Vibration ignoriert).
+  useEffect(() => {
+    if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
+    if (quizFeedback === "correct") navigator.vibrate([30, 50, 30]);
+    else if (quizFeedback === "incorrect") navigator.vibrate(90);
+  }, [quizFeedback]);
   const supportsIdeas = slide.type === "mindmap" || slide.type === "brainstorm" || slide.type === "wordcloud";
   const isChoice = slide.type === "multiple_choice" || slide.type === "poll";
   const options = Array.isArray(slide.content.options) ? slide.content.options.filter((item): item is string => typeof item === "string") : [];
@@ -1165,6 +1171,7 @@ function InteractionContent(props: {
       )}
       {sentNotice && <div className="success-notice" role="status"><CheckCircle2 size={19} aria-hidden="true" /><span>{sentNotice}</span></div>}
       {slide.type === "multiple_choice" && quizFeedback !== "idle" && <div className={`quiz-feedback ${quizFeedback === "correct" ? "correct success-notice" : quizFeedback === "incorrect" ? "incorrect demo-feedback try-again" : ""}`} role="status">
+        {quizFeedback === "correct" && <Confetti />}
         {quizFeedback === "loading" ? "Deine Antwort wird ausgewertet …" : quizFeedback === "correct" ? "Richtig! Deine abgegebene Antwort ist korrekt." : quizFeedback === "incorrect" ? "Leider nicht richtig. Deine Antwort wurde trotzdem gespeichert." : "Deine Antwort wurde gespeichert, aber die Auswertung ist gerade nicht verfügbar."}
         {quizFeedback === "error" && <button type="button" className="button button-secondary" onClick={onRetryGrade}>Auswertung erneut laden</button>}
       </div>}
@@ -1176,6 +1183,26 @@ function InteractionContent(props: {
       </button>
       <p className="response-privacy"><LockKeyhole size={13} aria-hidden="true" /> Deine Antwort wird mit deinem Nickname an die Lehrkraft übermittelt.</p>
     </form>
+  );
+}
+
+const CONFETTI_COLORS = ["#e2455f", "#2f6fe4", "#f5a524", "#1fa971", "#7b5cff", "#0fa5b5"];
+/** Dekoratives Konfetti für richtige Quizantworten; rein visuell und für Screenreader verborgen. */
+function Confetti() {
+  return (
+    <span className="plexia-confetti" aria-hidden="true">
+      {Array.from({ length: 26 }, (_, index) => (
+        <i
+          key={index}
+          style={{
+            "--x": (index * 37) % 100,
+            "--c": CONFETTI_COLORS[index % CONFETTI_COLORS.length],
+            "--d": `${(index % 7) * 0.06}s`,
+            "--r": `${(index % 2 ? 1 : -1) * (180 + index * 23)}deg`,
+          } as React.CSSProperties}
+        />
+      ))}
+    </span>
   );
 }
 
