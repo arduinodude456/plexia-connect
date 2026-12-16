@@ -38,8 +38,8 @@ test('grade RPC never sends a guess and returns only the boolean', async () => {
   await assert.rejects(gradeMyQuizResponse('s', 'slide', clientFor(ok({}))), /nicht verfügbar/);
 });
 test('avatar and ranking use narrow authorized RPCs', async () => {
-  const c = clientFor(ok([{ nickname: 'N', avatar: 'fox', correct_count: 2 }]));
-  assert.deepEqual(await getSessionRanking('s', c), [{ nickname: 'N', avatar: 'fox', correctCount: 2 }]);
+  const c = clientFor(ok([{ nickname: 'N', avatar: 'fox', correct_count: 2, points: 2500, streak: 3 }]));
+  assert.deepEqual(await getSessionRanking('s', c), [{ nickname: 'N', avatar: 'fox', correctCount: 2, points: 2500, streak: 3 }]);
   await setMySessionAvatar('s', 'fox', c);
   assert.deepEqual(c.calls, [['get_session_ranking', { p_session_id: 's' }], ['set_my_session_avatar', { p_session_id: 's', p_avatar: 'fox' }]]);
 });
