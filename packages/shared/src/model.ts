@@ -113,7 +113,7 @@ export interface ClassSession {
 /** Students may send legacy {choices: string[]} or unambiguous zero-based indices. */
 export interface QuizAnswer { choiceIndices: number[]; choices?: string[] }
 export interface JoinOptions { avatarsEnabled: boolean; nicknameGeneratorEnabled: boolean }
-export interface RankingEntry { nickname: string; avatar: string | null; correctCount: number }
+export interface RankingEntry { nickname: string; avatar: string | null; correctCount: number; points: number; streak: number }
 
 export interface SessionGroupAssignment {
   sessionId: string;

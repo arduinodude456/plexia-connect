@@ -5,7 +5,7 @@ import { AVATARS } from "./StudentFeatures";
 
 type SharedOption = { label: string; count: number };
 type SharedRow = { id: string; title: string; responseCount: number; options: SharedOption[] };
-type RankingRow = { nickname: string; avatar: string | null; count: number };
+type RankingRow = { nickname: string; avatar: string | null; count: number; points: number; streak: number };
 
 function safeCount(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
@@ -93,8 +93,8 @@ function SessionRanking({ sessionId, enabled, showAvatars }: { sessionId: string
         const parsed = data.flatMap((entry): RankingRow[] => {
           if (!entry || typeof entry !== "object" || typeof entry.nickname !== "string") return [];
           const count = typeof entry.correct_count === "number" ? entry.correct_count : Number(entry.correct_count);
-          return [{ nickname: entry.nickname.slice(0, 24), avatar: typeof entry.avatar === "string" ? entry.avatar.slice(0, 16) : null, count: safeCount(count) }];
-        }).sort((a, b) => b.count - a.count);
+          return [{ nickname: entry.nickname.slice(0, 24), avatar: typeof entry.avatar === "string" ? entry.avatar.slice(0, 16) : null, count: safeCount(count), points: Number(entry.points) || 0, streak: Number(entry.streak) || 0 }];
+        }).sort((a, b) => b.points - a.points);
         if (active) { setRows(parsed); setState("ready"); }
       } catch {
         if (active) setState("error");
@@ -114,9 +114,9 @@ function SessionRanking({ sessionId, enabled, showAvatars }: { sessionId: string
       {state === "loading" && <p className="field-help" role="status">Rangliste wird geladen …</p>}
       {state === "error" && <div role="status"><p>Die Rangliste ist gerade nicht verfügbar.</p><button type="button" className="button button-secondary" onClick={() => setRetry((value) => value + 1)}>Erneut laden</button></div>}
       {state === "ready" && (rows.length === 0 ? <p className="field-help">Noch keine Ergebnisse vorhanden.</p> : <ol className="session-ranking-list">{rows.map((row, index) => {
-        const rank = rows.findIndex((other) => other.count === row.count) + 1;
+        const rank = rows.findIndex((other) => other.points === row.points) + 1;
         const avatar = AVATARS.find((item) => item.value === row.avatar);
-        return <li className="session-ranking-row" key={`${index}-${row.nickname}`}><span>Platz {rank}: </span>{showAvatars && avatar && <span role="img" aria-label={avatar.label}>{avatar.emoji} </span>}<strong>{row.nickname}</strong><span> – {row.count} {row.count === 1 ? "richtige Antwort" : "richtige Antworten"}</span></li>;
+        return <li className={`session-ranking-row${rank <= 3 ? ` podium-${rank}` : ""}`} key={`${index}-${row.nickname}`}><span>Platz {rank}: </span>{showAvatars && avatar && <span role="img" aria-label={avatar.label}>{avatar.emoji} </span>}<strong>{row.nickname}</strong><span> – {row.points.toLocaleString("de-DE")} Punkte{row.streak > 1 ? ` 🔥${row.streak}` : ""} · {row.count} {row.count === 1 ? "richtige Antwort" : "richtige Antworten"}</span></li>;
       })}</ol>)}
       <p className="shared-results-privacy">Hier sind Nicknames und Punktzahlen für die Klasse sichtbar.</p>
     </section>

@@ -243,3 +243,8 @@ html:root:root .session-ranking-row:nth-child(1) { border-color: var(--a-amber);
 html:root:root :is(.status-dot, .live-dot) { animation: none; box-shadow: none; }
 html:root:root .quiz-feedback.correct { animation: none; }
 .plexia-confetti { display: none; }
+
+/* Podium: nutzt nur vorhandene Markenfarben */
+html:root .session-ranking-row.podium-1 { background: color-mix(in srgb, var(--a-amber) 24%, var(--surface)); font-size: 1.2em; padding-block: 18px; }
+html:root .session-ranking-row.podium-2 { background: color-mix(in srgb, var(--a-blue) 16%, var(--surface)); padding-block: 14px; }
+html:root .session-ranking-row.podium-3 { background: color-mix(in srgb, var(--a-red) 16%, var(--surface)); }

@@ -1,3 +1,4 @@
+import { QuizKindInput, type KindValue } from "./components/QuizKindInput";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   ArrowLeft,
@@ -718,6 +719,9 @@ function SlideView({
   }, [quizFeedback]);
   const supportsIdeas = slide.type === "mindmap" || slide.type === "brainstorm" || slide.type === "wordcloud";
   const isChoice = slide.type === "multiple_choice" || slide.type === "poll";
+  const kind = slide.type === "multiple_choice" && ["type", "slider", "puzzle", "pin"].includes(String(slide.content.quizKind));
+  const [kindState, setKindState] = useState<{ id: string; v: KindValue }>({ id: "", v: null });
+  const kindValue = kindState.id === slide.id ? kindState.v : null;
   const options = Array.isArray(slide.content.options) ? slide.content.options.filter((item): item is string => typeof item === "string") : [];
   const isOpenResponse = slide.type === "free_text" || slide.type === "worksheet" || slide.type === "photo_task" || slide.type === "group_work";
   const canRespond = isChoice || isOpenResponse || supportsIdeas;
@@ -860,7 +864,7 @@ function SlideView({
       setIdeaError("Mindestens ein Begriff ist für die Wortwolke nicht zugelassen. Bitte entferne ihn vor dem Senden.");
       return;
     }
-    const answerText = supportsIdeas ? ideas.join("\n") : isChoice ? selected.map((index) => options[index]).filter((option): option is string => typeof option === "string").join(", ") : answer.trim();
+    const answerText = kind ? (kindValue === null || (Array.isArray(kindValue) && kindValue.length !== options.length) ? "" : typeof kindValue === "object" ? JSON.stringify(kindValue) : String(kindValue)) : supportsIdeas ? ideas.join("\n") : isChoice ? selected.map((index) => options[index]).filter((option): option is string => typeof option === "string").join(", ") : answer.trim();
     if (!answerText && !photo) {
       onError("Gib zuerst eine Antwort ein oder füge ein Foto hinzu.");
       return;
@@ -885,7 +889,7 @@ function SlideView({
         slideId: slide.id,
         nickname,
         answerText,
-        answerJson: supportsIdeas ? { ideas } : isChoice ? { choices: selected.map((index) => options[index]), ...(slide.type === "multiple_choice" ? { choiceIndices: selected } : {}) } : {},
+        answerJson: kind ? { value: kindValue } : supportsIdeas ? { ideas } : isChoice ? { choices: selected.map((index) => options[index]), ...(slide.type === "multiple_choice" ? { choiceIndices: selected } : {}) } : {},
         ...(mediaPath ? { mediaPath } : {}),
       });
       success = true;
@@ -979,6 +983,9 @@ function SlideView({
         unavailable={unavailable}
         timeExpired={timeExpired}
         quizSubmitted={quizSubmitted}
+        kind={kind}
+        kindValue={kindValue}
+        setKindValue={(v: KindValue) => setKindState({ id: slide.id, v })}
         quizFeedback={quizFeedback}
         onRetryGrade={loadQuizFeedback}
         sentNotice={sentNotice}
@@ -1114,6 +1121,9 @@ function InteractionContent(props: {
   unavailable: boolean;
   timeExpired: boolean;
   quizSubmitted: boolean;
+  kind: boolean;
+  kindValue: KindValue;
+  setKindValue: (v: KindValue) => void;
   quizFeedback: "idle" | "loading" | "correct" | "incorrect" | "error";
   onRetryGrade: () => void;
   sentNotice: string;
@@ -1121,7 +1131,7 @@ function InteractionContent(props: {
   groupError: string;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
-  const { slide, options, multiple, isChoice, isOpenResponse, supportsIdeas, canRespond, answer, setAnswer, selected, toggleOption, ideas, ideaDraft, setIdeaDraft, ideaError, addIdea, removeIdea, photo, setPhoto, photoError, setPhotoError, submitting, responseLoading, hasExistingResponse, reviewed, onRecheckReview, unavailable, timeExpired, quizSubmitted, quizFeedback, onRetryGrade, sentNotice, groupNumber, groupError, onSubmit } = props;
+  const { kind, kindValue, setKindValue, slide, options, multiple, isChoice, isOpenResponse, supportsIdeas, canRespond, answer, setAnswer, selected, toggleOption, ideas, ideaDraft, setIdeaDraft, ideaError, addIdea, removeIdea, photo, setPhoto, photoError, setPhotoError, submitting, responseLoading, hasExistingResponse, reviewed, onRecheckReview, unavailable, timeExpired, quizSubmitted, quizFeedback, onRetryGrade, sentNotice, groupNumber, groupError, onSubmit } = props;
   if (!canRespond) {
     if (slide.type === "results") return null;
     if (slide.type === "video") return <div className="slide-guidance"><Video size={18} aria-hidden="true" /> Schau dir das Video gemeinsam mit deiner Klasse an.</div>;
@@ -1129,14 +1139,15 @@ function InteractionContent(props: {
   }
   return (
     <form className="response-form" onSubmit={onSubmit}>
-      {isChoice && (
+      {kind && <QuizKindInput content={slide.content} value={kindValue} onChange={setKindValue} disabled={unavailable || submitting || responseLoading || props.quizSubmitted} />}
+      {isChoice && !kind && (
         <fieldset className="choice-fieldset" disabled={unavailable || submitting || responseLoading}>
           <legend>{multiple ? "Wähle eine oder mehrere Antworten:" : "Wähle eine Antwort:"}</legend>
           <div className={`choice-list ${slide.type === "multiple_choice" ? "kahoot-choice-list" : ""}`}>
             {options.map((option, index) => (
               <label className={`choice-option kahoot-choice-option${selected.includes(index) ? " selected" : ""}`} key={`${option}-${index}`}>
                 <input type={multiple ? "checkbox" : "radio"} name={`slide-answer-${slide.id}`} checked={selected.includes(index)} onChange={() => toggleOption(index, multiple)} />
-                <span className="choice-kahoot-glyph" aria-hidden="true">{String.fromCharCode(65 + index)}</span>
+                <span className="choice-kahoot-glyph" aria-hidden="true">{["▲", "◆", "●", "■"][index % 4]}</span>
                 <span className={multiple ? "custom-check" : "custom-radio"} aria-hidden="true">{multiple && selected.includes(index) && <Check size={13} />}</span>
                 <span>{option}</span>
               </label>
@@ -1178,7 +1189,7 @@ function InteractionContent(props: {
       {unavailable && <p className="field-help">{quizSubmitted ? "Deine Quizantwort wurde abgegeben und kann nicht mehr geändert werden." : timeExpired ? "Die Abgabefrist ist abgelaufen; eine bereits gesendete Antwort bleibt gespeichert." : reviewed ? "Deine Antwort wurde bereits bewertet und kann nicht mehr geändert werden. Sprich mit deiner Lehrkraft, wenn du etwas korrigieren möchtest." : "Du kannst gerade nichts absenden. Warte auf den aktuellen Stundenstand oder bis die Stunde fortgesetzt wird."}</p>}
       {reviewed && !quizSubmitted && <button className="button button-secondary" type="button" onClick={onRecheckReview} disabled={responseLoading || submitting}>Freigabe prüfen</button>}
       {responseLoading && <p className="field-help" role="status">Deine gespeicherte Antwort wird geladen …</p>}
-      <button className="button button-primary submit-button" type="submit" disabled={unavailable || submitting || responseLoading || (isChoice && selected.length === 0 && !photo) || (supportsIdeas && ideas.length === 0 && !photo) || (isOpenResponse && !answer.trim() && !photo)}>
+      <button className="button button-primary submit-button" type="submit" disabled={unavailable || submitting || responseLoading || (isChoice && !kind && selected.length === 0 && !photo) || (kind && kindValue === null) || (supportsIdeas && ideas.length === 0 && !photo) || (isOpenResponse && !answer.trim() && !photo)}>
         {submitting ? <><LoaderCircle size={18} className="spin" aria-hidden="true" /> Wird gesendet …</> : <>{quizSubmitted ? "Quizantwort abgegeben" : timeExpired ? "Zeit abgelaufen" : reviewed ? "Bereits bewertet" : hasExistingResponse ? "Antwort korrigieren" : "Antwort senden"} <Send size={17} aria-hidden="true" /></>}
       </button>
       <p className="response-privacy"><LockKeyhole size={13} aria-hidden="true" /> Deine Antwort wird mit deinem Nickname an die Lehrkraft übermittelt.</p>
