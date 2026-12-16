@@ -691,7 +691,7 @@ export async function gradeMyQuizResponse(sessionId: string, slideId: string, cl
 export async function getSessionRanking(sessionId: string, client: SupabaseClient = requireSupabase()): Promise<RankingEntry[]> {
   const { data, error } = await client.rpc("get_session_ranking", { p_session_id: sessionId });
   if (error) throw error;
-  return (data ?? []).map((row: { nickname: string; avatar: string | null; correct_count: number }) => ({
-    nickname: row.nickname, avatar: row.avatar, correctCount: Number(row.correct_count),
+  return (data ?? []).map((row: { nickname: string; avatar: string | null; correct_count: number; points?: number; streak?: number }) => ({
+    nickname: row.nickname, avatar: row.avatar, correctCount: Number(row.correct_count), points: Number(row.points ?? 0), streak: Number(row.streak ?? 0),
   }));
 }
