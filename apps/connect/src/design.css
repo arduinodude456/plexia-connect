@@ -248,3 +248,18 @@ html:root:root .quiz-feedback.correct { animation: none; }
 html:root .session-ranking-row.podium-1 { background: color-mix(in srgb, var(--a-amber) 24%, var(--surface)); font-size: 1.2em; padding-block: 18px; }
 html:root .session-ranking-row.podium-2 { background: color-mix(in srgb, var(--a-blue) 16%, var(--surface)); padding-block: 14px; }
 html:root .session-ranking-row.podium-3 { background: color-mix(in srgb, var(--a-red) 16%, var(--surface)); }
+
+/* Schüleransicht: große farbige Antworttasten, weniger Nebentext */
+html:root:root:root .kahoot-choice-option { display: flex; align-items: center; gap: 14px; min-height: 92px; padding: 18px; border: 4px solid transparent; border-radius: 18px; background: var(--a-red); color: #fff; font-size: 19px; transform: none; }
+html:root:root:root .kahoot-choice-option:nth-child(4n+2) { background: var(--a-blue); }
+html:root:root:root .kahoot-choice-option:nth-child(4n+3) { background: var(--a-amber); color: #2b1c00; }
+html:root:root:root .kahoot-choice-option:nth-child(4n+4) { background: var(--a-green); }
+html:root:root:root .kahoot-choice-option::after, html:root:root:root .kahoot-choice-option .custom-radio { display: none; }
+html:root:root:root .kahoot-choice-option .choice-kahoot-glyph { position: static; flex: none; background: none; border: 0; color: inherit; font-size: 28px; }
+html:root:root:root .kahoot-choice-option > span:last-child { position: static; min-width: 0; color: inherit; }
+html:root:root:root .kahoot-choice-option.selected { border-color: var(--ink); box-shadow: 0 0 0 4px var(--surface) inset; }
+html:root:root:root .kahoot-choice-list:has(.selected) .kahoot-choice-option:not(.selected) { opacity: .45; }
+html:root:root:root .kahoot-choice-option .custom-check { margin-left: auto; }
+html:root .submit-button { position: sticky; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 5; min-height: 60px; font-size: 19px; }
+html:root .slide-element-text { font-size: max(17px, 1em); }
+html:root .slide-navigation, html:root .slide-guidance, html:root body:has(.session-footnote) .site-footer { display: none; }

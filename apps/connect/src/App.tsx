@@ -1027,7 +1027,7 @@ function SlideElements({ slide }: { slide: PlexiaSlide }) {
         // Optional editor formatting is read defensively until both shared models are synchronized.
         const formatted = element as typeof element & { fontSize?: number; fontWeight?: string; fontStyle?: string; textAlign?: string };
         const style: React.CSSProperties = {
-          color: element.color || undefined, background: element.background && element.background !== "transparent" ? element.background : undefined,
+          color: element.background && element.background !== "transparent" ? element.color || undefined : "var(--ink)", background: element.background && element.background !== "transparent" ? element.background : undefined,
           fontSize: typeof formatted.fontSize === "number" && Number.isFinite(formatted.fontSize) ? `${Math.max(14, Math.min(32, formatted.fontSize * 0.7))}px` : undefined,
           fontWeight: formatted.fontWeight === "bold" ? "bold" : formatted.fontWeight === "normal" ? "normal" : undefined,
           fontStyle: formatted.fontStyle === "italic" ? "italic" : undefined,
