@@ -263,3 +263,19 @@ html:root:root:root .kahoot-choice-option .custom-check { margin-left: auto; }
 html:root .submit-button { position: sticky; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 5; min-height: 60px; font-size: 19px; }
 html:root .slide-element-text { font-size: max(17px, 1em); }
 html:root .slide-navigation, html:root .slide-guidance, html:root body:has(.session-footnote) .site-footer { display: none; }
+
+/* Vollbild und Zwischenbildschirm */
+html:root .fullscreen-button { position: fixed; z-index: 30; right: 12px; top: calc(10px + env(safe-area-inset-top, 0px)); padding: 10px 14px; border: 0; border-radius: 999px; background: var(--blue); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+html:root .slide-intro { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; color: #fff; background: radial-gradient(circle at 50% 40%, var(--blue), var(--blue-dark)); pointer-events: none; animation: intro-out 1.5s var(--ease) forwards; }
+.slide-intro strong { font-family: var(--font-display); font-size: clamp(34px, 8vw, 76px); line-height: 1.05; animation: intro-pop .6s var(--ease) both; overflow-wrap: anywhere; }
+.slide-intro small { font-size: 20px; }
+.slide-intro i { position: absolute; font-style: normal; font-size: 18vmin; color: var(--a-amber); animation: intro-spin 1.5s ease-out both; }
+.slide-intro i:nth-child(1) { top: 8%; left: 8%; color: var(--a-red); }
+.slide-intro i:nth-child(2) { top: 12%; right: 9%; color: var(--a-blue); }
+.slide-intro i:nth-child(3) { bottom: 10%; left: 12%; }
+.slide-intro i:nth-child(4) { bottom: 8%; right: 10%; color: var(--a-green); }
+@keyframes intro-out { 0%, 70% { opacity: 1; visibility: visible; clip-path: circle(150%); } 100% { opacity: 0; visibility: hidden; clip-path: circle(0%); } }
+@keyframes intro-pop { from { transform: scale(.5); opacity: 0; } }
+@keyframes intro-spin { from { transform: rotate(-180deg) scale(0); } }
+@media (prefers-reduced-motion: reduce) { html:root .slide-intro { display: none; } }
+html:root .slide-card.slide-transition { animation: none; isolation: auto !important; }

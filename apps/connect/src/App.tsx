@@ -1,3 +1,4 @@
+import { FullscreenButton, SlideIntro } from "./components/Stage";
 import { QuizKindInput, type KindValue } from "./components/QuizKindInput";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
@@ -947,6 +948,8 @@ function SlideView({
   return (
     <section key={slide.id} className="slide-card slide-transition" aria-labelledby="slide-title" style={{ position: "relative", isolation: "isolate" }}>
       <SlideBackground path={(presentation as Presentation & { backgroundImage?: unknown }).backgroundImage} />
+      <SlideIntro number={session.currentSlideIndex + 1} title={slide.title} quiz={slide.type === "multiple_choice"} />
+      <FullscreenButton />
       <div className="slide-card-top"><span className="slide-type"><span className="slide-type-icon">{iconForSlide(slide.type)}</span>{typeLabel[slide.type]}</span><span className="slide-number">FOLIE {session.currentSlideIndex + 1}</span></div>
       <h2 id="slide-title">{slide.title || typeLabel[slide.type]}</h2>
       {prompt && <p className="slide-prompt">{prompt}</p>}
