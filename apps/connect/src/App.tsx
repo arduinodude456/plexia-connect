@@ -1,4 +1,5 @@
 import { FullscreenButton, requestPhoneFullscreen } from "./components/Stage";
+import { DrawingPlay } from "./components/DrawingPlay";
 import { QuizKindInput, type KindValue } from "./components/QuizKindInput";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
@@ -580,7 +581,7 @@ function SessionView({
         </div>
       </section>}
       {slide && interactive && (
-        <div hidden={unavailable} className="st-slide"><SlideView
+        <div hidden={unavailable} className="st-slide">{slide.type === "drawing" ? (!unavailable && <DrawingPlay key={`${session.id}-${slide.id}`} sessionId={session.id} slideId={slide.id} />) : <SlideView
           key={`${session.id}-${slide.id}`}
           slide={slide}
           session={session}
@@ -594,7 +595,7 @@ function SessionView({
           beginSubmit={beginSubmit}
           endSubmit={endSubmit}
           completedWrites={completedWrites[slide.id] ?? 0}
-        /></div>
+        />}</div>
       )}
     </main>
   );

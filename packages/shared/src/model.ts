@@ -11,6 +11,7 @@ export const slideTypes = [
   "poll",
   "group_work",
   "results",
+  "drawing",
 ] as const;
 
 export type SlideType = (typeof slideTypes)[number];
@@ -31,6 +32,7 @@ export const slideTypeLabels: Record<SlideType, string> = {
   poll: "Umfrage",
   group_work: "Gruppenarbeit",
   results: "Ergebnisse",
+  drawing: "Zeichnen",
 };
 
 export interface SlideElement {
@@ -179,6 +181,8 @@ export function createSlide(type: SlideType = "standard", title?: string): Plexi
     content.instructions = "Fotografiere dein Ergebnis und lade es hier hoch.";
   } else if (type === "mindmap" || type === "brainstorm" || type === "wordcloud") {
     content.prompt = type === "mindmap" ? "Sammelt gemeinsam eure Gedanken." : "Teilt eure Ideen mit der Klasse.";
+  } else if (type === "drawing") {
+    content.prompt = "Was wird hier gezeichnet?";
   } else if (type === "group_work") {
     content.instructions = "Arbeitet gemeinsam in eurer Gruppe.";
     content.groupSize = 4;
