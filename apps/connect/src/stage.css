@@ -1,0 +1,69 @@
+/* ==========================================================================
+   Schüleransicht in der Stunde: nur Aufgabe und Hintergrund, bildschirmfüllend.
+   ========================================================================== */
+html:root .stage {
+  position: relative; isolation: isolate; min-height: 100vh; min-height: 100dvh;
+  display: flex; flex-direction: column; color: var(--stage-ink, var(--ink));
+  background: var(--stage-bg, transparent);
+  padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+}
+html:root[data-backdrop="image"] { --stage-ink: #fff; }
+.st-background { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; pointer-events: none; filter: brightness(.55); }
+html:root .stage h1 { margin: 0; color: inherit; font-size: clamp(22px, 6vw, 44px); line-height: 1.2; text-align: center; overflow-wrap: anywhere; white-space: pre-wrap; }
+html:root[data-backdrop="image"] .stage h1 { text-shadow: 0 1px 8px rgba(0, 0, 0, .7); }
+
+.st-slide, .st-form { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.st-slide[hidden] { display: none; }
+.st-form { width: 100%; max-width: 900px; margin: 0 auto; }
+.st-head { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 4px 0 8px; }
+.st-timer { min-width: 84px; height: 84px; padding: 0 16px; display: grid; place-items: center; border-radius: 999px; background: var(--blue); color: var(--on-primary); font-family: var(--font-display); font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.st-timer.urgent { background: #c4213e; color: #fff; animation: st-pulse 1s ease-in-out infinite; }
+.st-timer.expired { background: #c4213e; color: #fff; }
+@keyframes st-pulse { 50% { transform: scale(1.12); } }
+
+html:root .st-hint { margin: 0; font-size: 15px; line-height: 1.4; text-align: center; opacity: .8; }
+html:root[data-backdrop="image"] .st-hint { opacity: 1; text-shadow: 0 1px 6px rgba(0, 0, 0, .8); }
+
+/* Antworttasten füllen den restlichen Bildschirm */
+.st-tiles { flex: 1; display: grid; grid-template-columns: 1fr; grid-auto-rows: minmax(76px, 1fr); gap: 10px; }
+@media (min-width: 640px), (orientation: landscape) { .st-tiles { grid-template-columns: 1fr 1fr; } }
+html:root .st-tile { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border: 0; border-radius: 18px; color: #fff; font: inherit; font-size: clamp(18px, 5vw, 28px); font-weight: 800; text-align: left; cursor: pointer; touch-action: manipulation; }
+html:root .st-tile.c0 { background: var(--a-red); }
+html:root .st-tile.c1 { background: var(--a-blue); }
+html:root .st-tile.c2 { background: var(--a-amber); color: #2b1c00; }
+html:root .st-tile.c3 { background: var(--a-green); }
+.st-tile:disabled { cursor: default; }
+.st-tile.has-choice:not(.chosen) { opacity: .4; }
+.st-glyph { flex: none; width: 1.3em; text-align: center; }
+.st-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.st-mark { flex: none; font-size: 1.5em; line-height: 1; }
+
+/* Texteingabe: oben im Bild, damit die Tastatur sie nicht verdeckt */
+.st-form.task.text { padding-top: 6vh; justify-content: flex-start; }
+.st-form.task:not(.text) { justify-content: center; }
+html:root .stage .st-field { width: 100%; min-height: 32vh; min-height: 32dvh; resize: none; padding: 18px; border: 0; border-radius: 18px; background: var(--surface); color: var(--ink); font: inherit; font-size: 20px; line-height: 1.45; }
+html:root .stage .st-field.single { min-height: 68px; text-align: center; }
+html:root .stage .st-field::placeholder { color: var(--muted); }
+html:root[data-backdrop="color"] .stage .st-field, html:root .stage .st-field { box-shadow: 0 0 0 1px var(--line-strong); }
+html:root .stage .st-field:focus { outline: none; box-shadow: 0 0 0 3px var(--blue); }
+html:root .st-send, .st-photo span { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 60px; border: 0; border-radius: 18px; background: var(--blue); color: var(--on-primary); font: inherit; font-size: 20px; font-weight: 800; cursor: pointer; }
+.st-send:disabled { opacity: .55; cursor: default; }
+.st-photo { position: relative; display: block; }
+.st-photo input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.st-photo span { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong); }
+.st-photo:focus-within span { outline: 3px solid var(--blue); outline-offset: 3px; }
+
+.st-slider { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
+.st-slider strong { font-size: 72px; font-variant-numeric: tabular-nums; }
+.st-slider input { width: 100%; height: 44px; accent-color: var(--blue); }
+.st-pin { flex: 1; display: flex; align-items: center; justify-content: center; }
+.st-pin > div { position: relative; width: 100%; }
+
+/* Wartebildschirm */
+.st-idle { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; }
+.st-idle-actions { position: absolute; bottom: 0; display: flex; gap: 24px; }
+html:root .st-link { min-height: 44px; padding: 8px 4px; border: 0; background: none; color: inherit; opacity: .6; font: inherit; font-size: 14px; cursor: pointer; }
+
+/* Nur sichtbar, wenn etwas nicht klappt */
+html:root .st-alert { margin: 0 0 10px; padding: 10px 14px; border-radius: 12px; background: #c4213e; color: #fff; font-size: 14px; text-align: center; }
+html:root .st-alert.inline { margin: 0; }

@@ -35,8 +35,18 @@ export function wordAllowed(word: string, slide: PlexiaSlide, presentation: Pres
   return filter.mode === "blacklist" ? !matched : matched;
 }
 
-/** A global background is a private Storage path, never a persisted signed URL. */
-export function SlideBackground({ path }: { path: unknown }) {
+/** Text colour that stays readable on a teacher-chosen slide colour. */
+function readableInk(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16) / 255)
+    .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.2 ? "#1b1740" : "#ffffff";
+}
+
+/**
+ * Full-screen backdrop: the presentation image, otherwise the slide colour.
+ * A global background is a private Storage path, never a persisted signed URL.
+ */
+export function StageBackground({ path, color }: { path: unknown; color?: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
@@ -54,6 +64,19 @@ export function SlideBackground({ path }: { path: unknown }) {
     void refresh();
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
   }, [path]);
+  // White is the editor default, so it keeps the normal (light or dark) theme.
+  const tint = typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color) && color.toLowerCase() !== "#ffffff" ? color : null;
+  // The stage reads these from the root, so one place decides the text colour.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (url) { root.dataset.backdrop = "image"; }
+    else if (tint) {
+      root.dataset.backdrop = "color";
+      root.style.setProperty("--stage-bg", tint);
+      root.style.setProperty("--stage-ink", readableInk(tint));
+    }
+    return () => { delete root.dataset.backdrop; root.style.removeProperty("--stage-bg"); root.style.removeProperty("--stage-ink"); };
+  }, [url, tint]);
   if (!url) return null;
-  return <img className="slide-background-image" src={url} alt="" aria-hidden="true" onError={() => setUrl(null)} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", borderRadius: "inherit", opacity: 0.16, pointerEvents: "none", zIndex: -1 }} />;
+  return <img className="st-background" src={url} alt="" aria-hidden="true" onError={() => setUrl(null)} />;
 }
